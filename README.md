@@ -1,3 +1,5 @@
+English | **[中文](README.zh-CN.md)**
+
 # scratch-toolchain
 
 Collaborate on Scratch / TurboWarp projects through git. The `.sb3` zip is unpacked into an
