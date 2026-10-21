@@ -54,9 +54,12 @@ export const DEPS_FILE = '.scratchdeps';
  * @param {string} [options.depsText] - Pre-rendered `.scratchdeps` content.
  * @param {string} [options.language='en'] - Block language for .sb files.
  * @param {object} [options.sbSnippets] - Pre-rendered per-target scratchblocks
- *   snippets from `sbTextForProject(json, { language })`; keyed by target name.
+ *   snippets from `sbTextForProject(json, { language })`; an ARRAY index-aligned
+ *   to `json.targets` (never keyed by name — identically-named sprites would
+ *   collide and drop a sprite's blocks).
  * @param {object} [options.positions] - Per-target top-level block (x,y) for
- *   lossless repack; keyed by target name → `[[x, y], ...]` in text order.
+ *   lossless repack; an ARRAY (index-aligned to `json.targets`) of
+ *   `[[x, y], ...]` in text order (scripts first, then orphans).
  * @returns {TreeFile[]}
  */
 export function buildTree(
@@ -94,11 +97,14 @@ export function buildTree(
   const dirs = assignTargetDirs(json);
 
   const usedNames = new Set(); // `${targetDir}/${kind}/${name}` — per folder.
-  for (const target of (json && json.targets) || []) {
+  ((json && json.targets) || []).forEach((target, targetIndex) => {
     const dir = dirs.get(target);
+    // Index-aligned lookup: sbSnippets is an array in json.targets order, never
+    // keyed by name (identically-named sprites would otherwise clobber each
+    // other and lose one sprite's blocks on disk).
     files.push({
       rel: [ROLES_DIR, dir, `${dir}.sb`].join('/'),
-      content: snippetsToText(sbSnippets?.[target.name]),
+      content: snippetsToText(sbSnippets?.[targetIndex]),
     });
 
     for (const asset of target.costumes || []) {
@@ -133,7 +139,7 @@ export function buildTree(
           content: entry.bytes,
         });
     }
-  }
+  });
 
   files.push({
     rel: fileInPalette(ASSET_MAP_FILE),
@@ -180,9 +186,14 @@ export async function readTree(treeRoot, { requireDeps = true } = {}) {
   }
   const json = JSON.parse(jsonText);
   const assetMap = JSON.parse(mapText);
+  if (json === null || typeof json !== 'object' || !Array.isArray(json.targets)) {
+    throw new Error(
+      `Malformed ${PALETTE_DIR}/${PROJECT_FILE}: expected an object with a "targets" array`,
+    );
+  }
 
   const assets = new Map();
-  for (const target of json.targets || []) {
+  for (const target of json.targets) {
     for (const asset of target.costumes || []) {
       await loadAsset(target, asset, 'costume', assetMap, treeRoot, assets, warnings);
     }
@@ -192,8 +203,11 @@ export async function readTree(treeRoot, { requireDeps = true } = {}) {
   }
 
   // Warn about tree files that nothing references (things the pack omits).
+  // Entries are validated through safeAssetRel: a hand-edited asset map that
+  // escapes the tree fails here instead of silently pointing the scan (and
+  // the exporter) outside the repository.
   const referenced = new Set(
-    Object.values(assetMap).map((e) => pathKey(e)),
+    Object.values(assetMap).map((e) => safeAssetRel(e)),
   );
   warnings.push(
     ...(await collectUnreferenced(treeRoot, referenced)),
@@ -239,26 +253,67 @@ async function loadAsset(
         `Re-import the project to rebuild the mapping.`,
     );
   }
-  const rel = pathKey(entry);
+  const rel = safeAssetRel(entry);
   const filePath = path.join(treeRoot, rel);
   let bytes;
   try {
     bytes = await fs.readFile(filePath);
   } catch {
     throw new Error(
-      `Missing asset file for ${md5ext}: ${ROLES_DIR}/${rel}. ` +
+      `Missing asset file for ${md5ext}: ${rel}. ` +
         `Pack the project again after re-importing.`,
     );
   }
   const digest = createHash('md5').update(bytes).digest('hex');
   const expected = md5ext.split('.')[0];
-  if (expected && expected.length === 32 && digest !== expected) {
-    throw new Error(
-      `Content mismatch for ${rel}: file md5 ${digest} ≠ ${expected} ` +
-        `(md5ext of "${name}"). The asset was modified; re-import to fix.`,
+  if (expected && /^[0-9a-f]{32}$/.test(expected)) {
+    if (digest !== expected) {
+      throw new Error(
+        `Content mismatch for ${rel}: file md5 ${digest} ≠ ${expected} ` +
+          `(md5ext of "${name}"). The asset was modified; re-import to fix.`,
+      );
+    }
+  } else {
+    warnings.push(
+      `asset "${name}": md5ext "${md5ext}" has no verifiable 32-hex prefix — content not checked`,
     );
   }
   assets.set(md5ext, bytes);
+}
+
+/**
+ * Build the `roles/<target>/<kind>/<name>` relative path for an assetMap
+ * entry, refusing anything that would escape the tree.
+ *
+ * `.palette/assets.json` is plain data a user (or a merge) can edit; without
+ * this validation an entry like {target: "../../..", name: "x"} made the
+ * exporter read files OUTSIDE the repo and pack them into the .sb3.
+ *
+ * @param {object} entry - An assetMap value ({target, kind, name}).
+ * @returns {string} the validated relative path
+ */
+function safeAssetRel(entry) {
+  const target = sanitizeName(entry.target ?? '');
+  const name = String(entry.name ?? '');
+  // The name must be a plain file name: no path separators, no . / ..
+  if (!name || name !== path.basename(name) || name === '.' || name === '..') {
+    throw new Error(
+      `asset map entry has an unsafe file name ${JSON.stringify(entry.name)} — ` +
+        're-import the project to rebuild it',
+    );
+  }
+  const rel = pathKey({ ...entry, target });
+  const normalized = path.posix.normalize(rel);
+  if (
+    !normalized.startsWith(`${ROLES_DIR}/`) ||
+    normalized.split('/').includes('..')
+  ) {
+    throw new Error(
+      `asset map entry escapes the tree: ${JSON.stringify(entry)} — ` +
+        're-import the project to rebuild it',
+    );
+  }
+  return normalized;
 }
 
 /** @param {object} assetMapEntry @returns {string} */
@@ -370,14 +425,29 @@ function addAsset(assetMap, usedNames, targetDir, kind, md5ext, rawName, bytes) 
 /**
  * Make a name safe for use as a directory or file name.
  *
+ * Besides the illegal characters, this rejects names that would ESCAPE the
+ * roles/ directory (`.` / `..`) and Windows-hostile names (trailing dots and
+ * spaces, reserved device names) — without these, a project.json with a
+ * target named ".." writes assets to <repoRoot>/costumes/, where the
+ * pre-commit hook's `git add .palette roles .scratchdeps` never sees them
+ * (silent asset loss).
+ *
  * @param {string} name
  * @returns {string}
  */
 export function sanitizeName(name) {
   const cleaned = String(name)
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    // Windows: trailing dots/spaces are stripped by the OS, which would make
+    // the on-disk name differ from the git-indexed name.
+    .replace(/[. ]+$/, '')
     .trim();
-  return cleaned || 'unnamed';
+  if (cleaned === '' || cleaned === '.' || cleaned === '..') return 'unnamed';
+  // Windows reserved device names cannot be used as directory names.
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) {
+    return `_${cleaned}`;
+  }
+  return cleaned;
 }
 
 /** @param {object} json @returns {string} stable 2-space pretty JSON. */

@@ -23,22 +23,50 @@ import { registerExtensionInfo } from 'parse-sb3-blocks';
 const fsSync = { readFileSync, existsSync, readdirSync };
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const SUBMODULE_CANDIDATES = [
-  // git-palette lives at <repo>/git-palette/src; the submodule is at <repo>/extensions/turbowarp
-  path.resolve(__dirname, '..', '..', 'extensions', 'turbowarp'),
-  path.resolve(process.cwd(), 'extensions', 'turbowarp'),
-];
+/** Marker that identifies a checked-out TurboWarp extension library. */
+const SUBMODULE_MARKER = path.join('extensions', 'turbowarp', 'src', 'extensions');
+/** How far up the tree to look for the submodule before giving up. */
+const MAX_UPWARD_DEPTH = 8;
 
-/** @returns {string|null} checked-out submodule root, or null when absent. */
-export function findTurbowarpLib() {
-  for (const dir of SUBMODULE_CANDIDATES) {
+/**
+ * Walk upward from `startDir` looking for `marker` under some ancestor.
+ * @returns {string|null} the ancestor containing the marker, or null.
+ */
+function findUpward(startDir, marker) {
+  let dir = startDir;
+  for (let depth = 0; depth < MAX_UPWARD_DEPTH; depth++) {
     try {
-      if (fsSync.existsSync(path.join(dir, 'src', 'extensions'))) {
-        return dir;
-      }
+      if (fsSync.existsSync(path.join(dir, marker))) return dir;
     } catch {
       /* keep looking */
     }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/**
+ * Locate the checked-out TurboWarp extension library, in priority order:
+ *   1. `GIT_PALETTE_TW_LIB` env var (explicit override)
+ *   2. walk upward from this module — works in the source tree, under
+ *      node_modules, and in palette-git's vendored tools/scratch-toolchain
+ *   3. process.cwd()/extensions/turbowarp (legacy: repo root as cwd)
+ * @returns {string|null} submodule root, or null when absent.
+ */
+export function findTurbowarpLib() {
+  const override = process.env.GIT_PALETTE_TW_LIB;
+  if (override && fsSync.existsSync(path.join(override, 'src', 'extensions'))) {
+    return override;
+  }
+  const ancestor = findUpward(__dirname, SUBMODULE_MARKER);
+  if (ancestor) {
+    return path.join(ancestor, 'extensions', 'turbowarp');
+  }
+  const cwdCandidate = path.resolve(process.cwd(), 'extensions', 'turbowarp');
+  if (fsSync.existsSync(path.join(cwdCandidate, 'src', 'extensions'))) {
+    return cwdCandidate;
   }
   return null;
 }

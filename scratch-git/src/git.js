@@ -58,6 +58,31 @@ export async function stagedBlob(filePath, { cwd } = {}) {
 }
 
 /**
+ * The git empty-tree object. `git diff --cached` refuses to run in a
+ * repository without HEAD (a fresh `git init` before the first commit), so
+ * callers diff against this constant instead — it lists every staged file,
+ * which is exactly what a first-commit diff needs.
+ */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+/**
+ * Resolve what `git diff --cached` should compare the index against:
+ * `HEAD` when the repository has commits, the empty tree otherwise.
+ *
+ * @param {object} [options]
+ * @param {string} [options.cwd]
+ * @returns {Promise<string>}
+ */
+async function diffBase({ cwd } = {}) {
+  try {
+    await git(['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd });
+    return 'HEAD';
+  } catch {
+    return EMPTY_TREE;
+  }
+}
+
+/**
  * List paths staged for commit, NUL-delimited for safety with weird names.
  *
  * @param {string} pathspec - e.g. `'*.sb3'`.
@@ -65,8 +90,9 @@ export async function stagedBlob(filePath, { cwd } = {}) {
  * @returns {Promise<string[]>}
  */
 export async function stagedFiles(pathspec, { cwd } = {}) {
+  const base = await diffBase({ cwd });
   const out = await git(
-    ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z', '--', pathspec],
+    ['diff', '--cached', base, '--name-only', '--diff-filter=ACMR', '-z', '--', pathspec],
     { cwd },
   );
   const s = String(out);
@@ -76,8 +102,9 @@ export async function stagedFiles(pathspec, { cwd } = {}) {
 
 /** @returns {Promise<string[]>} Paths with changes staged (all). */
 export async function allStagedFiles({ cwd } = {}) {
+  const base = await diffBase({ cwd });
   const out = await git(
-    ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'],
+    ['diff', '--cached', base, '--name-only', '--diff-filter=ACMR', '-z'],
     { cwd },
   );
   const s = String(out);
@@ -87,10 +114,12 @@ export async function allStagedFiles({ cwd } = {}) {
 
 /** @returns {Promise<string[]>} Paths staged in the `roles`/`.palette` trees. */
 export async function stagedTreeFiles({ cwd } = {}) {
+  const base = await diffBase({ cwd });
   const out = await git(
     [
       'diff',
       '--cached',
+      base,
       '--name-only',
       '--diff-filter=ACMR',
       '-z',

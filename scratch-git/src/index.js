@@ -20,6 +20,7 @@ import { sbTextForProject, snippetsToText } from './text.js';
 import {
   extractDeps,
   renderDeps,
+  depsTextForProject,
   parseDeps,
   applyDepsToJson,
   lockEntry,
@@ -128,13 +129,17 @@ program
     const root = opts.root || (await repoRoot());
     const { json, assets } = await readSb3(file);
     const paletteDir = path.join(root, '.palette');
-    const { resolvedById, warnings } = await resolveExtensions(json, { paletteDir });
+    const depEntries = parseDeps(await readDepsFile(root)).entries;
+    const { resolvedById, warnings } = await resolveExtensions(json, {
+      paletteDir,
+      deps: depEntries,
+    });
     for (const w of warnings) process.stderr.write(`git-palette: warning: ${w}\n`);
     const { targets: sbSnippets, positions } = await sbTextForProject(json, { language: 'en' });
     const files = buildTree(json, assets, {
       name: stripSb3Ext(path.basename(file)),
       source: file,
-      depsText,
+      depsText: depsTextForProject(json, resolvedById),
       sbSnippets,
       positions,
     });

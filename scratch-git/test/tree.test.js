@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { loadSb3, writeSb3Data } from '../src/sb3.js';
-import { buildTree, readTree, ROLES_DIR, PALETTE_DIR } from '../src/tree.js';
+import { buildTree, readTree, sanitizeName, ROLES_DIR, PALETTE_DIR } from '../src/tree.js';
 import { sbTextForProject, snippetsToText } from '../src/text.js';
 
 const require = createRequire(import.meta.url);
@@ -148,6 +148,59 @@ async function writeFiles(dir, files) {
   }
 }
 
+test('sanitizeName: rejects directory escape and Windows-hostile names', () => {
+  // `.` / `..` would escape roles/ (assets silently lost outside the repo).
+  assert.equal(sanitizeName('..'), 'unnamed');
+  assert.equal(sanitizeName('.'), 'unnamed');
+  assert.equal(sanitizeName(''), 'unnamed');
+  // Trailing dots/spaces are stripped by Windows (name would diverge from git).
+  assert.equal(sanitizeName('sprite.'), 'sprite');
+  assert.equal(sanitizeName('sprite   '), 'sprite');
+  // Reserved device names get a prefix.
+  assert.equal(sanitizeName('CON'), '_CON');
+  assert.equal(sanitizeName('com1'), '_com1');
+  // Ordinary names pass through; inner dots are kept.
+  assert.equal(sanitizeName('Cat'), 'Cat');
+  assert.equal(sanitizeName('my.sprite'), 'my.sprite');
+  // Illegal characters still become underscores.
+  assert.equal(sanitizeName('a/b\\c'), 'a_b_c');
+});
+
+test('readTree: asset map entries escaping the tree are refused', async () => {
+  const dir = await tmpDir();
+  const json = sampleProject();
+  const assets = sampleAssets();
+  const files = buildTree(json, assets, { depsText: 'pen: builtin\n' });
+  await writeFiles(dir, files);
+
+  // Hand-edit the asset map so one entry points outside the tree. The entry
+  // must never make the exporter read a file outside `dir`; sanitizeName
+  // neutralizes the target (".." → ".._.._") and the read then fails closed.
+  const mapPath = path.join(dir, PALETTE_DIR, 'assets.json');
+  const map = JSON.parse(await fs.readFile(mapPath, 'utf8'));
+  const md5 = Object.keys(map)[0];
+  map[md5] = { ...map[md5], target: '../../..', name: 'passwd' };
+  await fs.writeFile(mapPath, JSON.stringify(map, null, 2));
+
+  await assert.rejects(() => readTree(dir), /Missing asset file|escapes the tree|unsafe file name/);
+});
+
+test('readTree: asset map entries with path-like names are refused', async () => {
+  const dir = await tmpDir();
+  const json = sampleProject();
+  const assets = sampleAssets();
+  const files = buildTree(json, assets, { depsText: 'pen: builtin\n' });
+  await writeFiles(dir, files);
+
+  const mapPath = path.join(dir, PALETTE_DIR, 'assets.json');
+  const map = JSON.parse(await fs.readFile(mapPath, 'utf8'));
+  const md5 = Object.keys(map)[0];
+  map[md5] = { ...map[md5], name: '../../../etc/passwd' };
+  await fs.writeFile(mapPath, JSON.stringify(map, null, 2));
+
+  await assert.rejects(() => readTree(dir), /unsafe file name|escapes the tree|Missing asset file/);
+});
+
 test('buildTree: tree layout matches the palette contract', () => {
   const files = buildTree(sampleProject(), sampleAssets(), { depsText: 'pen: builtin\n' });
   const rels = files.map((f) => f.rel).sort();
@@ -185,7 +238,10 @@ test('buildTree: stage assets live under costumes (not backdrops)', () => {
 test('sb text: scripts only — no headings, stable order', async () => {
   const project = sampleProject();
   const snippets = await sbTextForProject(project, { language: 'en' });
-  const text = snippetsToText(snippets.Cat);
+  // sbTextForProject returns { targets, positions }; `targets` is an ARRAY
+  // index-aligned to the project's targets (Stage = 0, Cat = 1), never keyed
+  // by name — so identically-named sprites can't clobber each other.
+  const text = snippetsToText(snippets.targets[1]);
   assert.equal(text.includes('#'), false, '.sb must not contain headings');
   assert.equal(text.includes('variables'), false, '.sb must not contain sections');
   assert.match(text, /^when @greenFlag clicked\nmove \(10\) steps\n$/);
@@ -255,4 +311,56 @@ test('readTree: warns on unreferenced tree files', async () => {
   );
   const { warnings } = await readTree(dir);
   assert.ok(warnings.some((w) => w.includes('stray.png')));
+});
+
+test('buildTree: identically-named sprites do not clobber each other', async () => {
+  // Scratch allows two sprites to share a name. Keying snippets by name used to
+  // drop one sprite's blocks from disk; they must now be distinct and complete.
+  const catA = {
+    isStage: false,
+    name: 'Cat',
+    variables: {},
+    lists: {},
+    broadcasts: {},
+    sounds: [],
+    costumes: [],
+    blocks: {
+      a: { opcode: 'motion_movesteps', next: null, parent: null, topLevel: true, x: 10, y: 20, inputs: { STEPS: [1, [4, '10']] }, fields: {} },
+    },
+  };
+  const catB = {
+    isStage: false,
+    name: 'Cat',
+    variables: {},
+    lists: {},
+    broadcasts: {},
+    sounds: [],
+    costumes: [],
+    blocks: {
+      b: { opcode: 'motion_turnright', next: null, parent: null, topLevel: true, x: 30, y: 40, inputs: { DEGREES: [1, [4, '15']] }, fields: {} },
+    },
+  };
+  const project = {
+    targets: [{ isStage: true, name: 'Stage', variables: {}, lists: {}, broadcasts: {}, sounds: [], costumes: [], blocks: {} }, catA, catB],
+  };
+
+  const snippets = await sbTextForProject(project, { language: 'en' });
+  assert.equal(snippets.targets.length, 3, 'one snippet per target, never collapsed by name');
+  assert.equal(snippets.targets[1].name, 'Cat');
+  assert.equal(snippets.targets[2].name, 'Cat');
+  const textA = snippetsToText(snippets.targets[1]);
+  const textB = snippetsToText(snippets.targets[2]);
+  assert.ok(textA.includes('move'), 'cat A blocks present');
+  assert.ok(textB.includes('turn'), 'cat B blocks present');
+  assert.notEqual(textA, textB, 'the two same-named sprites keep distinct blocks');
+
+  // On disk: two distinct .sb files, both non-empty.
+  const files = buildTree(project, new Map(), { sbSnippets: snippets.targets });
+  const sbFiles = files.filter((f) => f.rel.endsWith('.sb'));
+  assert.equal(sbFiles.length, 3, 'stage + two cats each get their own .sb');
+  const catSb = sbFiles.filter((f) => f.rel !== `${ROLES_DIR}/stage/stage.sb`);
+  assert.equal(catSb.length, 2, 'two distinct cat folders');
+  for (const f of catSb) {
+    assert.ok(f.content.trim().length > 0, `non-empty .sb at ${f.rel}`);
+  }
 });

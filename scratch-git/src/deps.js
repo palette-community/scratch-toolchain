@@ -84,6 +84,22 @@ export function renderDeps(entries, comments = []) {
 }
 
 /**
+ * Render the `.scratchdeps` text for a project.json.
+ *
+ * Single source of truth shared by the pre-commit hook (hook.js) and the
+ * `git palette import` CLI command (index.js) so the two paths can never
+ * drift apart again.
+ *
+ * @param {object} json - The project.json object.
+ * @param {Map<string, { id: string, kind: 'url'|'source', url?: string }>} [resolvedById]
+ *   Discovered custom extensions (id → kind/url) from the sandbox registry.
+ * @returns {string} `.scratchdeps` file text.
+ */
+export function depsTextForProject(json, resolvedById = null) {
+  return renderDeps(extractDeps(json, resolvedById));
+}
+
+/**
  * Extract extension entries from a project.json.
  *
  * Per the sb3 format reference (docs/reference/sb3-file-format.md §3.7):
@@ -190,9 +206,15 @@ export async function applyDepsToJson(json, entries, { cacheDir } = {}) {
     }
     const cached = path.join(cacheDir || '', `${e.id}.js`);
     if (cacheDir && (await awaitFileExists(cached))) {
+      // The sb3 extension object form expects the extension's JavaScript
+      // SOURCE inline in `js` — not a file name (a bare "<id>.js" would
+      // reference a zip entry that does not exist and break the editor).
+      // Inlining the cached bytes keeps the export self-contained and
+      // byte-identical to what was imported.
+      const source = await fs.readFile(cached, 'utf8');
       json.extensions.push({
         extensionId: e.id,
-        js: `${e.id}.js`,
+        js: source,
         type: 'extension',
       });
     } else if (form === 'string') {

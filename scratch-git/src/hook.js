@@ -13,7 +13,7 @@ import path from 'node:path';
 import { loadSb3, writeSb3 } from './sb3.js';
 import { buildTree, readTree, PALETTE_DIR, ROLES_DIR } from './tree.js';
 import { sbTextForProject } from './text.js';
-import { extractDeps, renderDeps, parseDeps, applyDepsToJson, readDepsFile } from './deps.js';
+import { depsTextForProject, parseDeps, applyDepsToJson, readDepsFile } from './deps.js';
 import { resolveExtensions } from 'extension-git';
 import { repackProject } from './repack.js';
 import {
@@ -55,9 +55,13 @@ export async function runPreCommit({ cwd } = {}) {
     const bytes = await stagedBlob(rel, { cwd });
     const { json, assets } = await loadSb3(bytes);
     const paletteDir = path.join(root, PALETTE_DIR);
-    const { resolvedById, warnings } = await resolveExtensions(json, { paletteDir });
+    const depEntries = parseDeps(await readDepsFile(root)).entries;
+    const { resolvedById, warnings } = await resolveExtensions(json, {
+      paletteDir,
+      deps: depEntries,
+    });
     for (const w of warnings) process.stderr.write(`git-palette: warning: ${w}\n`);
-    const depsText = renderDeps(extractDeps(json, resolvedById));
+    const depsText = depsTextForProject(json, resolvedById);
     const { targets: sbSnippets, positions } = await sbTextForProject(json, { language: 'en' });
     const files = buildTree(json, assets, {
       name: path.basename(rel).replace(/\.sb3$/i, ''),
@@ -92,25 +96,51 @@ export async function runPreCommit({ cwd } = {}) {
 /**
  * Atomically replace the palette tree on disk. The generated tree is fully
  * derived from the sb3, so old roles/ and .palette/ contents are rebuilt;
- * `.palette/cache/` (locked extension downloads) is preserved across rebuilds.
+ * derived-but-persistent state under `.palette/` survives the rebuild:
+ *   - `.palette/cache/` — locked extension JS downloads (offline reproducibility)
+ *   - `.palette/extensions/` — `git palette extmeta` block-metadata snapshots
  *
  * @param {string} root - Repo root.
  * @param {import('./tree.js').TreeFile[]} files - Files to write.
  * @returns {Promise<void>}
  */
+/**
+ * Assert that a tree-relative path stays inside `root` after resolution.
+ * Defense in depth for buildTree's sanitizeName: a `..` target name would
+ * otherwise write assets outside the repo, where `git add .palette roles
+ * .scratchdeps` never picks them up (silent asset loss).
+ *
+ * @param {string} root
+ * @param {string} rel
+ * @returns {string} the absolute target path
+ */
+function resolveWithin(root, rel) {
+  const target = path.resolve(root, rel);
+  const relFromRoot = path.relative(root, target);
+  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    throw new Error(
+      `refusing to write outside the repository: ${JSON.stringify(rel)}`,
+    );
+  }
+  return target;
+}
+
 export async function writeTree(root, files) {
   const paletteDir = path.join(root, PALETTE_DIR);
-  const cacheDir = path.join(paletteDir, CACHE_DIR);
 
-  // Move the extension cache out of the way (it must survive rebuilds).
-  // Paths are kept relative to `root` so they restore into `.palette/cache`,
-  // not a stray top-level `cache/` directory.
-  let cacheFiles = [];
-  try {
-    cacheFiles = await readDirRecursive(cacheDir, root);
-    await fs.rm(cacheDir, { recursive: true, force: true });
-  } catch {
-    // No cache yet.
+  // Move the persistent palette state out of the way (it must survive
+  // rebuilds). Paths are kept relative to `root` so they restore into
+  // `.palette/...`, not a stray top-level directory.
+  const preserved = [];
+  for (const sub of [CACHE_DIR, 'extensions']) {
+    const dir = path.join(paletteDir, sub);
+    try {
+      const saved = await readDirRecursive(dir, root);
+      await fs.rm(dir, { recursive: true, force: true });
+      preserved.push(...saved);
+    } catch {
+      // Not present yet.
+    }
   }
 
   const rolesDir = path.join(root, ROLES_DIR);
@@ -119,18 +149,16 @@ export async function writeTree(root, files) {
 
   await fs.mkdir(paletteDir, { recursive: true });
   for (const file of files) {
-    const target = path.join(root, file.rel);
+    const target = resolveWithin(root, file.rel);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, file.content);
   }
 
-  // Restore the cache.
-  if (cacheFiles.length) {
-    await fs.mkdir(cacheDir, { recursive: true });
-    for (const f of cacheFiles) {
-      await fs.mkdir(path.dirname(path.join(root, f.path)), { recursive: true });
-      await fs.writeFile(path.join(root, f.path), f.content);
-    }
+  // Restore the preserved state.
+  for (const f of preserved) {
+    const target = resolveWithin(root, f.path);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, f.content);
   }
 }
 
