@@ -1,3 +1,5 @@
+**[English](README.md)** | 中文
+
 # scratch-toolchain
 
 通过 git 协作 Scratch / TurboWarp 项目。`.sb3` zip 在 commit 时被解包为展开的、diff 友好的
