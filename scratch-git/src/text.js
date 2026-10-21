@@ -18,10 +18,20 @@ import { projectToSnippets } from 'parse-sb3-blocks';
  * and `orphans` (floating top-level blocks), and loads any JS extensions
  * declared in `project.extensions` so extension opcodes get real labels.
  *
+ * Both `targets` and `positions` are **index-aligned to `json.targets`** (same
+ * order) — never keyed by target name. Identically-named sprites are allowed
+ * in Scratch and used to collide (and drop one sprite's blocks) when keyed by
+ * name.
+ *
+ * `positions[i]` is `{ pos, order }`, both in TEXT order (scripts then orphans):
+ *   - `pos`   : top-level (x, y) to restore coordinates on repack;
+ *   - `order` : the original top-level block id at each text position, so the
+ *               reverse path can reuse the original ids (lossless round-trip).
+ *
  * @param {object} json - Parsed project.json.
  * @param {object} [options]
  * @param {string} [options.language='en'] - Block language for labels.
- * @returns {Promise<object>} `{ [targetName]: { isStage, scripts, orphans } }`.
+ * @returns {Promise<object>} `{ targets: [{name, isStage, scripts, orphans}], positions: [{pos, order}] }`.
  */
 export async function sbTextForProject(json, { language = 'en' } = {}) {
   try {

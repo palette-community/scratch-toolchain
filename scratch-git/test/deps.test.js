@@ -63,7 +63,7 @@ test('applyDepsToJson: rebuilds extensions losslessly (URL-string form kept)', a
   ]);
 });
 
-test('applyDepsToJson: embeds cached js into extension objects', async () => {
+test('applyDepsToJson: embeds cached js source into extension objects', async () => {
   const { promises: fs } = await import('node:fs');
   const { mkdtemp, writeFile } = fs;
   const { tmpdir } = await import('node:os');
@@ -76,8 +76,11 @@ test('applyDepsToJson: embeds cached js into extension objects', async () => {
     [{ id: 'example', spec: 'https://extensions.turbowarp.org/example.js', form: 'string' }],
     { cacheDir: dir }
   );
+  // The sb3 extension-object form carries the JS SOURCE inline in `js`.
+  // A bare file name would reference a zip entry that does not exist and
+  // break the editor — see the round-trip fidelity note in README.
   assert.deepEqual(json.extensions, [
-    { extensionId: 'example', js: 'example.js', type: 'extension' },
+    { extensionId: 'example', js: '// ext', type: 'extension' },
   ]);
 });
 

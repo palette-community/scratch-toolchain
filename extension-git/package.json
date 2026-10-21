@@ -12,7 +12,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "parse-sb3-blocks": "github:palette-community/parse-sb3-blocks",
-    "scratch-sandbox": "github:palette-community/scratch-sandbox"
+    "parse-sb3-blocks": "github:palette-community/parse-sb3-blocks#f212212",
+    "scratch-sandbox": "github:palette-community/scratch-sandbox#2f41382"
   }
 }

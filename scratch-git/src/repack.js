@@ -39,51 +39,103 @@ import {
  * @returns {{ blocks: object, comments: object, topCount: number }}
  */
 /**
- * Produce the original block traversal order (depth-first: self -> inputs'
- * child blocks -> next) over the top-level blocks of a target. This mirrors the
- * order the forward renderer emits text, so the reverse path can zip each
- * rebuilt block back onto its original and reuse the original id / form.
+ * Restore the original block ids onto a `toSB3` rebuild, and strip the
+ * non-standard `id` field so the result is a valid sb3 `blocks` map.
  *
- * @param {object} blocks - Original target.blocks map.
- * @returns {Array<object>} Original block objects in traversal order.
+ * `toSB3` assigns synthetic ids (`b0`, `b1`, ...) and stores a redundant `id`
+ * inside each block; neither matches a real sb3 project. We zip the rebuilt
+ * top-level stacks (in text order, `rebuiltTopOrder`) onto the stored original
+ * top-level ids (also text order, `origTopOrder`), then walk each stack in
+ * parallel — pairing input children by KEY and following `next` — to reuse the
+ * original id for every block. Blocks that cannot be paired (e.g. after a `.sb`
+ * edit that added/removed blocks) keep their synthetic id, which is still a
+ * valid, faithful sb3.
+ *
+ * @param {object} rebuilt - `toSB3` blocks map (synthetic ids, with `id` field).
+ * @param {string[]} rebuiltTopOrder - Rebuilt top-level ids in text order.
+ * @param {object} original - Original target.blocks map.
+ * @param {string[]} origTopOrder - Original top-level ids in text order.
+ * @returns {{ blocks: object, idMap: Map<string,string> }}
  */
-export function linearizeOrder(blocks) {
-  const order = [];
-  const seen = new Set();
-  const top = Object.keys(blocks || {}).filter(
-    (id) => blocks[id] && blocks[id].topLevel && !blocks[id].parent,
-  );
-  const visit = (id) => {
-    if (!id || seen.has(id) || !blocks[id]) return;
-    seen.add(id);
-    order.push({ id, block: blocks[id] });
-    const b = blocks[id];
+function remapToOriginalIds(rebuilt, rebuiltTopOrder, original, origTopOrder) {
+  const idMap = new Map();
+  const canPair =
+    Array.isArray(origTopOrder) &&
+    Array.isArray(rebuiltTopOrder) &&
+    origTopOrder.length === rebuiltTopOrder.length &&
+    origTopOrder.every((id) => original[id]);
+
+  if (canPair) {
+    const pair = (rebId, origId) => {
+      if (!rebId || !origId || idMap.has(rebId) || !rebuilt[rebId] || !original[origId]) {
+        return;
+      }
+      // Never pair blocks of DIFFERENT opcodes. Reusing an original id on a
+      // differently-typed block would silently corrupt it (e.g. toSB3 names a
+      // costume dropdown shadow `looks_switchcostumeto_menu` where the source
+      // used `looks_costume`). Leaving it unpaired keeps a synthetic id — a
+      // valid, faithful sb3 — which is strictly safer than a wrong id.
+      if (rebuilt[rebId].opcode !== original[origId].opcode) {
+        return;
+      }
+      idMap.set(rebId, origId);
+      const rb = rebuilt[rebId];
+      const ob = original[origId];
+      // Pair input children by key (robust to input ordering).
+      for (const k of Object.keys(rb.inputs || {})) {
+        const rv = rb.inputs[k];
+        const ov = ob.inputs ? ob.inputs[k] : undefined;
+        if (
+          Array.isArray(rv) &&
+          Array.isArray(ov) &&
+          typeof rv[1] === 'string' &&
+          typeof ov[1] === 'string' &&
+          rebuilt[rv[1]] &&
+          original[ov[1]]
+        ) {
+          pair(rv[1], ov[1]);
+        }
+      }
+      // Follow the `next` chain.
+      if (rb.next && ob.next && rebuilt[rb.next] && original[ob.next]) {
+        pair(rb.next, ob.next);
+      }
+    };
+    for (let i = 0; i < rebuiltTopOrder.length; i++) {
+      pair(rebuiltTopOrder[i], origTopOrder[i]);
+    }
+  }
+
+  const blocks = {};
+  for (const rebId of Object.keys(rebuilt)) {
+    const origId = idMap.get(rebId) || rebId;
+    const b = { ...rebuilt[rebId] };
+    delete b.id; // sb3 blocks are keyed by id; they never carry an `id` field.
+    if (b.next && idMap.has(b.next)) b.next = idMap.get(b.next);
+    if (b.parent && idMap.has(b.parent)) b.parent = idMap.get(b.parent);
     for (const k of Object.keys(b.inputs || {})) {
       const v = b.inputs[k];
-      if (Array.isArray(v)) {
-        const val = v[1];
-        if (typeof val === 'string' && blocks[val]) visit(val);
+      if (Array.isArray(v) && typeof v[1] === 'string' && idMap.has(v[1])) {
+        b.inputs[k] = [v[0], idMap.get(v[1])];
       }
     }
-    if (b.next) visit(b.next);
-  };
-  for (const id of top) visit(id);
-  return order;
+    blocks[origId] = b;
+  }
+  return { blocks, idMap };
 }
 
-export function repackTargetBlocks(sbText, positions = [], varMaps = {}, originalBlocks = {}) {
+export function repackTargetBlocks(sbText, posInfo = [], varMaps = {}, originalBlocks = {}) {
   const scripts = parseScratchblocks(sbText, { locale: 'en' });
   const opts = {
     variables: varMaps.variables || {},
     lists: varMaps.lists || {},
     broadcasts: varMaps.broadcasts || {},
-    originalOrder: linearizeOrder(originalBlocks),
   };
   let result = toSB3(scripts, opts);
   // Safety: if the reverse parse dropped blocks (e.g. an extension opcode that
-  // could not be registered), the original-order cursor would desync and assign
-  // wrong ids/forms. Fall back to a structure-only rebuild (fresh ids) which is
-  // always a valid, faithful sb3.
+  // could not be registered), the top-level count would desync from the stored
+  // order and pairing could assign wrong ids. Fall back to a structure-only
+  // rebuild (fresh ids) which is always a valid, faithful sb3.
   const origTop = Object.keys(originalBlocks || {}).filter(
     (id) => originalBlocks[id] && originalBlocks[id].topLevel && !originalBlocks[id].parent,
   ).length;
@@ -91,25 +143,40 @@ export function repackTargetBlocks(sbText, positions = [], varMaps = {}, origina
     (id) => result.blocks[id].topLevel && !result.blocks[id].parent,
   ).length;
   if (origTop > 0 && rebTop !== origTop) {
-    result = toSB3(scripts, {
-      variables: opts.variables,
-      lists: opts.lists,
-      broadcasts: opts.broadcasts,
-    });
+    result = toSB3(scripts, { ...opts });
   }
-  const { blocks, comments } = result;
-  const topIds = Object.keys(blocks).filter((id) => blocks[id].topLevel);
-  const n = Math.min(topIds.length, positions.length);
+
+  // posInfo is `{ pos, order }` (lossless) or a legacy bare `[[x, y], ...]`.
+  const pos = Array.isArray(posInfo) ? posInfo : posInfo.pos || [];
+  const order = Array.isArray(posInfo) ? [] : posInfo.order || [];
+
+  const { blocks, idMap } = remapToOriginalIds(
+    result.blocks,
+    result.scriptStarts || [],
+    originalBlocks || {},
+    order,
+  );
+
+  // Restore coordinates (top-level x/y) in text order. `blocks` was built in
+  // pairing (== text) order, so the top-level ids line up with `pos`.
+  const topIds = Object.keys(blocks).filter(
+    (id) => blocks[id].topLevel && !blocks[id].parent,
+  );
   for (let i = 0; i < topIds.length; i++) {
-    const p = i < positions.length ? positions[i] : [0, 0];
+    const p = i < pos.length ? pos[i] : [0, 0];
     blocks[topIds[i]].x = Number(p[0]) || 0;
     blocks[topIds[i]].y = Number(p[1]) || 0;
   }
-  if (topIds.length !== positions.length) {
-    // Mismatch can happen when some blocks failed to parse; positions may be
-    // slightly off for the tail but the structure is still recovered.
-    // (kept as a soft signal only)
+
+  // Remap comment block references to restored ids (comment ids stay synthetic;
+  // comments are best-effort on the reverse path).
+  const comments = {};
+  for (const [cid, c] of Object.entries(result.comments || {})) {
+    const nc = { ...c };
+    if (nc.blockId && idMap.has(nc.blockId)) nc.blockId = idMap.get(nc.blockId);
+    comments[cid] = nc;
   }
+
   return { blocks, comments, topCount: topIds.length };
 }
 
@@ -137,7 +204,7 @@ export async function repackProject(root) {
     /* builtins unavailable */
   }
 
-  let positions = {};
+  let positions = [];
   try {
     positions = JSON.parse(
       await fs.readFile(path.join(root, PALETTE_DIR, POSITIONS_FILE), 'utf8'),
@@ -149,7 +216,7 @@ export async function repackProject(root) {
 
   const dirs = assignTargetDirs(json);
   const stage = (json.targets || []).find((t) => t.isStage);
-  for (const target of json.targets || []) {
+  for (const [targetIndex, target] of (json.targets || []).entries()) {
     const dir = dirs.get(target);
     const sbPath = path.join(root, ROLES_DIR, dir, `${dir}.sb`);
     let sbText;
@@ -165,16 +232,26 @@ export async function repackProject(root) {
       warnings.push(`role "${target.name}": empty .sb text; kept original blocks`);
       continue;
     }
-    const pos = positions[target.name] || [];
+    // Index-aligned lookup: positions is an array in json.targets order, never
+    // keyed by name (identically-named sprites would otherwise clobber). Each
+    // entry is `{ pos, order }` (or `[]` for an older tree without it).
+    const posInfo = positions[targetIndex] || [];
     const varMaps = buildVarMaps(json, target, stage);
     try {
-      // Pass the target's original blocks so repackTargetBlocks can restore the
-      // original block ids and field/pointer forms via cursor alignment. It
-      // falls back to a structure-only rebuild automatically if blocks were
+      // Pass the target's original blocks + stored positions so
+      // repackTargetBlocks can restore the original block ids and coordinates
+      // via structural pairing. It falls back to a structure-only rebuild
+      // automatically if blocks were
       // dropped (e.g. an unregistered extension), so this is always safe.
-      const { blocks, comments } = repackTargetBlocks(sbText, pos, varMaps, target.blocks);
+      const { blocks, comments } = repackTargetBlocks(sbText, posInfo, varMaps, target.blocks);
       target.blocks = blocks;
-      target.comments = comments;
+      // Only touch `comments` when there is something to write, or the target
+      // already had the key. A target with no comments and no `comments` key
+      // (common in hand-written/minimal projects) must not gain an empty `{}`
+      // just because we rebuilt it — that would break a lossless round-trip.
+      if (Object.keys(comments).length || 'comments' in target) {
+        target.comments = comments;
+      }
     } catch (e) {
       warnings.push(
         `role "${target.name}": repack failed (${e.message}); kept original blocks`,

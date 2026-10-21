@@ -94,17 +94,37 @@ async function fetchText(url, timeoutMs) {
  * @param {object} [options]
  * @param {string} [options.paletteDir] - `.palette` dir; when given, sources are
  *   cached to `<paletteDir>/cache/<id>.js` and getInfo to
- *   `<paletteDir>/extensions/<id>.json`.
+ *   `<paletteDir>/extensions/<id>.js`.
  * @param {number} [options.timeoutMs=10000] - Per-URL fetch timeout.
+ * @param {Array<{id: string, spec: string, sha256?: string}>} [options.deps] -
+ *   Parsed `.scratchdeps` entries. When an entry carries a `sha256` lock, the
+ *   cached/downloaded content is verified against it (mismatches warn), and a
+ *   cache hit that fails the lock is re-fetched.
  * @returns {Promise<{ resolvedById: Map<string, { id: string, kind: 'url'|'source', url?: string }>, warnings: string[] }>}
  */
-export async function resolveExtensions(json, { paletteDir, timeoutMs = 10000 } = {}) {
+export async function resolveExtensions(json, { paletteDir, timeoutMs = 10000, deps = [] } = {}) {
   const resolvedById = new Map();
   const warnings = [];
   const cacheDir = paletteDir ? path.join(paletteDir, 'cache') : null;
   const extDir = paletteDir ? path.join(paletteDir, 'extensions') : null;
   if (cacheDir) await fs.mkdir(cacheDir, { recursive: true });
   if (extDir) await fs.mkdir(extDir, { recursive: true });
+
+  /** sha256 lock declared for an extension id, or null. */
+  const lockFor = id => {
+    for (const e of deps) {
+      if (e && e.id === id && e.sha256) return String(e.sha256).toLowerCase();
+    }
+    return null;
+  };
+  const shaOf = source => createHash('sha256').update(source).digest('hex');
+  const readTextOrNull = async p => {
+    try {
+      return await fs.readFile(p, 'utf8');
+    } catch {
+      return null;
+    }
+  };
 
   /**
    * Parse + register one source, caching it. Skips invalid sources silently
@@ -147,10 +167,28 @@ export async function resolveExtensions(json, { paletteDir, timeoutMs = 10000 } 
   for (const [id, url] of Object.entries(extensionURLs)) {
     if (typeof url !== 'string' || !url) continue;
     if (/^https?:\/\//i.test(url)) {
-      const source = await fetchText(url, timeoutMs);
+      const lock = lockFor(id);
+      // Cache hit first: a locked copy avoids re-downloading on every
+      // commit, but a copy that no longer matches the lock is discarded
+      // and re-fetched.
+      let source = cacheDir ? await readTextOrNull(path.join(cacheDir, `${id}.js`)) : null;
+      if (source != null && lock && shaOf(source) !== lock) {
+        warnings.push(
+          `extension ${id}: cached copy does not match the .scratchdeps sha256 lock; re-fetching`,
+        );
+        source = null;
+      }
       if (source == null) {
-        warnings.push(`could not fetch extension ${id} (${url})`);
-        continue;
+        source = await fetchText(url, timeoutMs);
+        if (source == null) {
+          warnings.push(`could not fetch extension ${id} (${url})`);
+          continue;
+        }
+        if (lock && shaOf(source) !== lock) {
+          warnings.push(
+            `extension ${id}: downloaded content does not match the .scratchdeps sha256 lock (${url})`,
+          );
+        }
       }
       await tryRegister(source, 'url', url);
     } else if (/^data:/i.test(url)) {
