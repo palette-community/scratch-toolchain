@@ -135,6 +135,12 @@ program
       deps: depEntries,
     });
     for (const w of warnings) process.stderr.write(`git-palette: warning: ${w}\n`);
+    // Register the extensions we just resolved BEFORE rendering. Without this,
+    // projectToSnippets has no fetch implementation, so every URL extension is
+    // unknown at render time: their blocks are dropped from the .sb text (a
+    // skipped C-block takes its whole substack with it), and the round-trip
+    // silently loses them. The export path already does this — see runExport.
+    await registerCachedExtensions(paletteDir);
     const { targets: sbSnippets, positions } = await sbTextForProject(json, { language: 'en' });
     const files = buildTree(json, assets, {
       name: stripSb3Ext(path.basename(file)),
