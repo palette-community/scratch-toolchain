@@ -188,6 +188,11 @@ function urlBasename(url) {
  * URL strings stay URL strings, objects stay objects, built-ins stay bare
  * strings.
  *
+ * @deprecated The palette-sb export path keeps `json.extensions` verbatim from
+ *   the project skeleton. `.scratchdeps` is now only used to obtain extension
+ *   sources for rendering readable labels; this helper is kept for legacy
+ *   callers and is intentionally NOT used by `runExport`.
+ *
  * @param {object} json - Will be mutated (extensions replaced).
  * @param {DepEntry[]} entries
  * @param {object} [options]

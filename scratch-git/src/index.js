@@ -16,18 +16,18 @@ import { Command } from 'commander';
 import { readSb3, writeSb3 } from './sb3.js';
 import { buildTree, readTree } from './tree.js';
 import { writeTree, CACHE_DIR, runExport, runEditorSync } from './hook.js';
-import { sbTextForProject, snippetsToText } from './text.js';
+import { buildSbTexts, projectSkeleton, restoreProject } from './convert.js';
+import { assignTargetDirs } from './tree.js';
 import {
   extractDeps,
   renderDeps,
   depsTextForProject,
   parseDeps,
-  applyDepsToJson,
   lockEntry,
   readDepsFile,
 } from './deps.js';
 import { parseExtension, serializeSnapshot } from 'scratch-sandbox';
-import { resolveExtensions, registerCachedExtensions } from 'extension-git';
+import { resolveExtensions } from 'extension-git';
 import {
   repoRoot,
   setConfig,
@@ -140,14 +140,12 @@ program
     // unknown at render time: their blocks are dropped from the .sb text (a
     // skipped C-block takes its whole substack with it), and the round-trip
     // silently loses them. The export path already does this — see runExport.
-    await registerCachedExtensions(paletteDir);
-    const { targets: sbSnippets, positions } = await sbTextForProject(json, { language: 'en' });
+    const sbTexts = await buildSbTexts(json, { locale: 'en', paletteDir });
     const files = buildTree(json, assets, {
       name: stripSb3Ext(path.basename(file)),
       source: file,
       depsText: depsTextForProject(json, resolvedById),
-      sbSnippets,
-      positions,
+      sbTexts,
     });
     await writeTree(root, files);
     const assetsDone = files.filter((f) => f.content instanceof Uint8Array).length;
@@ -281,14 +279,15 @@ async function ignoredSb3s(root) {
  */
 async function statusOne(root, sb3) {
   const { json, assets } = await readSb3(sb3);
-  await registerCachedExtensions(path.join(root, '.palette'));
-  const { targets: snippets, positions } = await sbTextForProject(json, { language: 'en' });
+  const sbTexts = await buildSbTexts(json, {
+    locale: 'en',
+    paletteDir: path.join(root, '.palette'),
+  });
   const files = buildTree(json, assets, {
     name: stripSb3Ext(path.basename(sb3)),
     source: sb3,
     depsText: renderDeps(extractDeps(json)),
-    sbSnippets: snippets,
-    positions,
+    sbTexts,
   });
   const hasTree = await isFile(path.join(root, '.palette', 'project.json'));
   if (!hasTree) {
@@ -342,12 +341,17 @@ async function statusOne(root, sb3) {
 async function renderSb3ToTemp(sb3) {
   const { json } = await readSb3(sb3);
   const root = await repoRoot();
-  await registerCachedExtensions(path.join(root, '.palette'));
-  const snippets = await sbTextForProject(json, { language: 'en' });
+  const sbTexts = await buildSbTexts(json, {
+    locale: 'en',
+    paletteDir: path.join(root, '.palette'),
+  });
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'palette-diff-'));
-  for (const [name, snip] of Object.entries(snippets)) {
-    await fs.writeFile(path.join(dir, `${name}.sb`), snippetsToText(snip));
-  }
+  const dirs = assignTargetDirs(json);
+  await Promise.all(
+    (json.targets || []).map((target, index) =>
+      fs.writeFile(path.join(dir, `${dirs.get(target)}.sb`), sbTexts[index] || ''),
+    ),
+  );
   return dir;
 }
 
@@ -382,6 +386,27 @@ program
       return;
     }
     for (const sb3 of sb3s) await statusOne(root, sb3);
+  });
+
+program
+  .command('verify')
+  .description('Verify a .sb3 round-trips byte-identically through palette-sb text')
+  .argument('<file.sb3>')
+  .option('--root <dir>', 'tree root with cached extensions')
+  .action(async (file, opts) => {
+    const { json } = await readSb3(file);
+    const paletteDir = opts.root ? path.join(opts.root, '.palette') : undefined;
+    const sbTexts = await buildSbTexts(json, { locale: 'en', paletteDir });
+    const { json: restored } = restoreProject(projectSkeleton(json), sbTexts);
+    const a = JSON.stringify(json);
+    const b = JSON.stringify(restored);
+    const ok = a === b;
+    process.stderr.write(
+      `git-palette: ${ok ? 'OK' : 'MISMATCH'}: ${file} (` +
+        `${Object.values(json.targets || {}).reduce((n, t) => n + Object.keys(t.blocks || {}).length, 0)} blocks, ` +
+        `${Buffer.byteLength(a)} bytes)\n`,
+    );
+    if (!ok) process.exitCode = 1;
   });
 
 program

@@ -7,6 +7,11 @@
  *
  * Adapted from git-sb3's `textconv.js` (MPL-2.0); now extension-aware.
  *
+ * @deprecated The palette-sb format (`format.js` / `convert.js`) is now the
+ *   authoritative path. This module is kept only as a compatibility layer for
+ *   older callers and tests; it does not carry the metadata needed for a
+ *   byte-identical round trip.
+ *
  * @module text
  */
 import { projectToSnippets } from 'parse-sb3-blocks';
