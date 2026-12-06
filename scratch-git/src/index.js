@@ -252,6 +252,26 @@ program
     for (const r of results) process.stderr.write(`git-palette: ${r}\n`);
   });
 
+program
+  .command('snapshot <file>')
+  .description('Parse one extension JS file into a scratch-sandbox snapshot printed as JSON')
+  .action(async (file) => {
+    const source = await fs.readFile(file, 'utf8');
+    const result = await parseExtension(source, {
+      url: path.basename(file),
+      allowDocument: true,
+      unsandboxed: true,
+    });
+    if (!result.ok) {
+      process.stderr.write(
+        `git-palette: snapshot failed — ${result.errors.map((x) => x.message).join('; ')}\n`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(serializeSnapshot(result));
+  });
+
 /* ------------------------------------------------------------------ git flow */
 
 /**
