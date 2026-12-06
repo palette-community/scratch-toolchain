@@ -70,8 +70,34 @@ git palette commit MyProject.sb3 -m "import v1"   # 强制 stage 被 gitignore �
 ```
 
 目录名是英文（`roles/`、`stage/`、`costumes/`、`sounds/`）；`<SpriteName>` 取自 `project.json`
-的角色名，原样保留。每个 `.sb` 文件**只包含该目标的积木**（scratchblocks），无标题无章节
-标签，按编辑器的 `(y, x)` 顺序排序以保证 diff 稳定。
+的角色名，原样保留。每个 `.sb` 文件是一个 **palette-sb v1** 文档：可读的 scratchblocks 投影
+加上每个 `blocks` 映射条目对应的一条 `// @block` 载荷注释。载荷是原样 sb3 JSON，是导出时积木
+的唯一来源。`.palette/project.json` 保存同一项目但清空各 target 的 `blocks`。
+
+## palette-sb v1
+
+`.sb` 文件有两层：
+
+```
+// palette-sb/1
+when @greenFlag clicked
+// @block "hat" {"opcode":"event_whenflagclicked","next":"mv",...}
+move (10) steps
+// @block "mv" {"opcode":"motion_movesteps","inputs":{"STEPS":[1,[4,"10"]]},...}
+```
+
+- 以 `// @block ` 开头的行承载 JSON 编码的映射键 + **原样** sb3 积木对象，是导出的权威。
+- 其余行是普通 scratchblocks 文本——git diff、三方合并和人工编辑的对象。除载荷外，以 `//`
+  开头的行是普通注释。
+- opcode 无法渲染的积木（未注册扩展）仍有载荷，只是没有可读行。shadow 积木、死积木、共享积木
+  同样只存在于载荷中。
+
+**手工编辑：**用任意文本编辑器修改 scratchblocks 行后提交。导出时 `syncEditedBlocks` 会比较可读
+文本与载荷的重新渲染结果：一致则原样使用载荷（零差异）；不一致则用 `parse-sb3-blocks` 解析被编辑
+的脚本并回写，同时保留原积木 id、坐标、shadow、mutation、注释以及编辑脚本之外的所有积木。
+
+**合并：**冲突在可读 scratchblocks 层用 git 普通三方合并解决，载荷注释随行一起合并。解决后导出会
+重新校验文本与载荷的一致性，再重建 `.sb3`。
 
 ## 命令
 
@@ -80,9 +106,10 @@ git palette commit MyProject.sb3 -m "import v1"   # 强制 stage 被 gitignore �
 | `git palette install` | 设置 `core.hooksPath` → 工具 hooks；确保 `.gitignore`（`*.sb3`、`node_modules/`）|
 | `git palette init [name]` | scaffold `.palette/`、`README.md`、`.scratchdeps`、`.gitignore` |
 | `git palette import <file.sb3>` | 手动把 `.sb3` 解包到树（不 commit）|
-| `git palette export [-o out.sb3]` | 把树打包回 `.sb3`（project.json 权威 + 素材 + 扩展注入）|
+| `git palette export [-o out.sb3]` | 把树打包回 `.sb3`（`.sb` 载荷中的原样积木 + 非积木骨架 + 素材）|
 | `git palette commit [sb3...] -m <msg>` | 强制 stage 被 gitignore 的 `.sb3` 并 commit（pre-commit 自动解包）|
 | `git palette status` | 对比工作区 `.sb3` 与已 commit 的树；列出有差异的文件 |
+| `git palette verify <file.sb3>` | 校验 `.sb3` 经 palette-sb 文本往返是否字节一致 |
 | `git palette diff [a.sb3 b.sb3]` | 无参：对树跑 `git diff`；两 `.sb3`：对比 scratchblocks 文本 |
 | `git palette conflicts` | 列出 palette 树中未解决的合并冲突（标注文本 / 二进制） |
 | `git palette resolve <file> [--ours\|--theirs]` | 解决二进制素材冲突：取某一侧并 `git add` |
@@ -127,20 +154,19 @@ external editor 重新打开 MyProject.sb3 → 下一轮
 
 ## 往返保真度
 
-git 中存储的内容（`.sb` scratchblocks 文本 + `project.json`）与原 `.sb3` **功能等价**，重新打包
-出来的 `.sb3` 能被 Scratch / TurboWarp 正常打开运行。能否 byte-identical 取决于项目内容：
+从树重新打包得到的 `project.json` 对**所有项目都是字节一致的**，而不仅是功能等价。`.sb` 载荷逐条
+原样携带积木对象，因此导出过程不涉及 id 重映射、坐标旁路或扩展注册。
 
 | 项目形态 | 往返结果 |
 | --- | --- |
-| 纯 vanilla 块（无自定义块、无扩展） | **byte-identical** blocks JSON |
-| 含自定义块（define + call）、变量、列表、广播 | blocks JSON **byte-identical**，保留原 block id |
-| 项目加载的扩展源码可达（`.palette/cache/*.js` 或项目内有 `data:` URL） | 扩展块正常注册，blocks JSON byte-identical |
-| TurboWarp / PenguinMod 内置扩展 | 自动注册，blocks JSON byte-identical |
-| 自定义扩展源码**不可达**（未打包进 cache、项目内也无） | 这些扩展块渲染为 `[unknown opcode: …]` 占位符（仅这些块有损；安全护栏阻止损失蔓延到其他块） |
-| 使用 Turbowarp 高级特性（表达式中嵌套 `procedures_call`、复杂自定义块 proccode）| **功能等价**；block **id** 和少量展示形式细节（input key 字符串、genId 顺序）可能与源码不同，但块图结构完整，`.sb3` 打开运行完全一致 |
+| 任意 Scratch / TurboWarp 项目（vanilla、自定义块、变量、列表、广播） | `project.json` **字节一致** |
+| shadow 积木、`[shadowId, blockId]` 输入、不可达/死积木、被多父共享的积木 | 在载荷中原样保留 |
+| 扩展源码不可达 | 积木原样保留；可读行变为 `// unrenderable:` 注释 |
+| 注释、mutation、字段 id、坐标、非对象积木条目 | 原样保留 |
+| 手工编辑 scratchblocks 层 | 仅重建被编辑的脚本；id、坐标及其他积木保留 |
 
-如果往返检测到丢块过多（例如某个扩展你忘了把源码打包进来），repack 会**回退**为仅结构重建（生成新 id）并打印
-警告——绝不会生成坏 `.sb3`。
+运行 `git palette verify <file.sb3>` 可在任意项目上校验这一点。若编辑了可读层，只有被编辑的脚本会
+变化，其余内容保持字节一致。
 
 ## 工作原理（hook）
 

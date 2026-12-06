@@ -6,8 +6,6 @@
 目录树，checkout / merge 后再重新打包回 `.sb3`，让编辑器始终与树同步。展开的目录树是 git
 中存储的唯一事实源；`.sb3` 被 gitignore 并自动重新生成。
 
-English | **[English](README.md)**
-
 ## 包
 
 本仓库是一个包含两个包的小型 monorepo：
@@ -59,13 +57,11 @@ English | **[English](README.md)**
 
 ## 往返保真度
 
-展开 ↔ 重新打包的循环对任何 Scratch / TurboWarp 能打开的项目都是**功能等价的**。对大多数
-项目（vanilla 块、自定义块、内置扩展、源码可达的自定义扩展），它在 blocks-JSON 层面也是
-**byte-identical**。完整表格见
-[`scratch-git/README.md`](./scratch-git#往返保真度)。
+展开 ↔ 重新打包的循环对**所有项目都是字节一致的**：从树重建的 `project.json` 序列化后与源文件逐字节相同。shadow 积木、原始积木 id、坐标、mutation、字段 id、注释、死积木、被多个父积木共享的积木、未注册扩展积木，全部原样保留。
 
-`scratch-git` 里的安全护栏保证重新打包**绝不会生成坏 `.sb3`**：如果丢块过多（例如某扩展
-你忘了把源码打包进来），repack 会回退为仅结构重建（生成新 id）并打印警告。
+设计有意采用单源权威：每个 target `blocks` 映射的每一条记录都以 `// @block <keyJson> <blockJson>` 载荷原样存入 `roles/<name>/<name>.sb`（见 [palette-sb v1](./scratch-git/README.md#palette-sb-v1)）。`.palette/project.json` 保存同一项目但清空各 target 的 `blocks`，因此没有重复的积木图、没有坐标旁路文件、也没有 id 重映射启发式。扩展只用于渲染可读的 scratchblocks 行；缺少扩展绝不会导致导出时丢块。
+
+可以运行 `git palette verify project.sb3` 亲自校验字节级保真度。
 
 ## 安装 / 使用
 
@@ -100,18 +96,29 @@ scratch-toolchain/
 
 每个包都有自己的 `npm test` 和 `README`。典型设置：
 
-```sh
-# scratch-git：针对实时 parse-sb3-blocks 源码开发
-cd scratch-git
-rm -rf node_modules/parse-sb3-blocks
-ln -s ../../parse-sb3-blocks node_modules/parse-sb3-blocks   # 按需调整路径
-npm install --no-audit --no-fund
-npm test
+本 checkout 使用 **workspace 本地 `file:` 依赖**：两个包都把 `parse-sb3-blocks` 和
+`scratch-sandbox` 声明为 `file:../../<repo>`。因此这些仓库必须并排放在同一 workspace 目录：
+
+```
+palette-community/
+├── parse-sb3-blocks/
+├── scratch-sandbox/
+└── scratch-toolchain/
 ```
 
-`npm install` 会把软链替换为已发布的 tarball；每次 install 后需重新创建软链。
-`extension-git` 对其 `parse-sb3-blocks` 和 `scratch-sandbox` 软链使用同样模式（作为传递依赖，
-通过 workspace `scratch-git` 引用）。
+`npm install` 会保留这些软链，解析器的改动立即生效。这是开发期安排；发布前需把 `file:`
+规格替换为固定的 GitHub commit SHA。`extensions/turbowarp/` 是 git 子模块，需要 checkout
+才能得到内置扩展标签。
+
+在各包内运行测试：
+
+```sh
+cd scratch-git && node --test "test/*.test.js"
+cd ../extension-git && node --test "test/*.test.js"
+```
+
+`scratch-git` 测试包含对 `../public/` 下真实 `.sb3` 夹具的字节级往返测试（跳过 174 MB 的
+`LOS.sb3`）。
 
 ## 许可证
 
