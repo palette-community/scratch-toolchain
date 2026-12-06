@@ -9,6 +9,8 @@ import path from 'node:path';
 import { loadSb3, writeSb3Data } from '../src/sb3.js';
 import { buildTree, readTree, sanitizeName, ROLES_DIR, PALETTE_DIR } from '../src/tree.js';
 import { sbTextForProject, snippetsToText } from '../src/text.js';
+import { buildSbTexts } from '../src/convert.js';
+import { repackProject } from '../src/repack.js';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('@turbowarp/jszip');
@@ -251,11 +253,16 @@ test('roundtrip: tree → sb3 → tree preserves JSON and assets', async () => {
   const dir = await tmpDir();
   const json = sampleProject();
   const assets = sampleAssets();
-  const files = buildTree(json, assets, { depsText: 'pen: builtin\n' });
+  const sbTexts = await buildSbTexts(json);
+  const files = buildTree(json, assets, { depsText: 'pen: builtin\n', sbTexts });
   await writeFiles(dir, files);
 
-  const { json: treeJson, assets: treeAssets, warnings } = await readTree(dir);
+  const { assets: treeAssets, warnings } = await readTree(dir);
   assert.equal(warnings.length, 0);
+
+  // Blocks come from the .sb payloads; the rebuilt project must be byte-identical.
+  const { json: treeJson } = await repackProject(dir);
+  assert.equal(JSON.stringify(treeJson), JSON.stringify(json));
 
   // tree is a valid sb3 source: rezip it.
   const zipBytes = await writeSb3Data(treeJson, treeAssets);

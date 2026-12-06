@@ -12,8 +12,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { loadSb3, writeSb3 } from './sb3.js';
 import { buildTree, readTree, PALETTE_DIR, ROLES_DIR } from './tree.js';
-import { sbTextForProject } from './text.js';
-import { depsTextForProject, parseDeps, applyDepsToJson, readDepsFile } from './deps.js';
+import { buildSbTexts } from './convert.js';
+import { depsTextForProject, parseDeps, readDepsFile } from './deps.js';
 import { resolveExtensions } from 'extension-git';
 import { repackProject } from './repack.js';
 import {
@@ -62,13 +62,12 @@ export async function runPreCommit({ cwd } = {}) {
     });
     for (const w of warnings) process.stderr.write(`git-palette: warning: ${w}\n`);
     const depsText = depsTextForProject(json, resolvedById);
-    const { targets: sbSnippets, positions } = await sbTextForProject(json, { language: 'en' });
+    const sbTexts = await buildSbTexts(json, { locale: 'en', paletteDir });
     const files = buildTree(json, assets, {
       name: path.basename(rel).replace(/\.sb3$/i, ''),
       source: rel,
       depsText,
-      sbSnippets,
-      positions,
+      sbTexts,
     });
     await writeTree(root, files);
     const assetFiles = files.filter(
@@ -195,10 +194,9 @@ async function readDirRecursive(dir, base = dir) {
  */
 export async function runExport(root, { out } = {}) {
   const { json, assets, warnings } = await repackProject(root);
-  const { entries } = parseDeps(await readDepsFile(root));
-  await applyDepsToJson(json, entries, {
-    cacheDir: path.join(root, '.palette', CACHE_DIR),
-  });
+  // `json.extensions` comes verbatim from the palette-sb project skeleton.
+  // Rebuilding it from .scratchdeps here used to rewrite URL/source forms and
+  // break byte-level fidelity; .scratchdeps is only used for rendering now.
   const outPath = out || `${path.basename(root.replace(/[\\/]+$/, ''))}.sb3`;
   await writeSb3(outPath, json, assets);
   return { outPath, warnings };

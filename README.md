@@ -7,8 +7,6 @@ expanded, diff-friendly tree on commit, and repacked back into a `.sb3` after ch
 so the editor stays in sync. The tree is the single source of truth in git; the `.sb3` is
 gitignored and regenerated automatically.
 
-English | **[中文](README.zh-CN.md)**
-
 ## Packages
 
 This repository is a small monorepo with two packages:
@@ -62,15 +60,20 @@ A typical round:
 
 ## Round-trip Fidelity
 
-The expansion ↔ repack cycle is **functionally equivalent** for any project Scratch /
-TurboWarp can open. For most projects (vanilla blocks, custom blocks, bundled
-extensions, reachable custom-extension sources) it is also **byte-identical** at the
-blocks-JSON level. See the full table in
-[`scratch-git/README.md`](./scratch-git#round-trip-fidelity).
+The expansion ↔ repack cycle is **byte-identical** for every project: `project.json`
+rebuilt from the tree serializes to exactly the same bytes as the source. This holds
+for shadow blocks, original block ids, coordinates, mutations, field ids, comments,
+dead blocks, blocks shared by several parents and unregistered extension blocks.
 
-A safety guard in `scratch-git` ensures the repack **never produces a broken `.sb3`**:
-if too many blocks are lost (e.g. an extension whose source you didn't bundle), the
-repack falls back to a structure-only rebuild with fresh block ids and prints a warning.
+The design is deliberately single-source: every entry of a target's `blocks` map is
+stored verbatim as a `// @block <keyJson> <blockJson>` payload in
+`roles/<name>/<name>.sb` (see [palette-sb v1](./scratch-git/README.md#palette-sb-v1)).
+`.palette/project.json` holds the same project with each target's `blocks` emptied,
+so there is no duplicate block graph, no positional sidecar and no id-remapping
+heuristic. Extensions are used only to render the readable scratchblocks lines; a
+missing extension can never lose a block on export.
+
+Use `git palette verify project.sb3` to check byte-level fidelity yourself.
 
 ## Install / Use
 
@@ -104,20 +107,31 @@ scratch-toolchain/
 
 ## Development
 
-Each package has its own `npm test` and `README`. For a typical setup:
+This checkout uses **workspace-local `file:` dependencies**: both packages declare
+`parse-sb3-blocks` and `scratch-sandbox` as `file:../../<repo>`. The repositories must
+therefore sit side by side in one workspace directory:
 
-```sh
-# scratch-git: develop against the live parse-sb3-blocks source
-cd scratch-git
-rm -rf node_modules/parse-sb3-blocks
-ln -s ../../parse-sb3-blocks node_modules/parse-sb3-blocks   # adjust path as needed
-npm install --no-audit --no-fund
-npm test
+```
+palette-community/
+├── parse-sb3-blocks/
+├── scratch-sandbox/
+└── scratch-toolchain/
 ```
 
-`npm install` replaces the symlink with the published tarball; recreate it after every
-install. `extension-git` uses the same pattern for its `parse-sb3-blocks` and
-`scratch-sandbox` symlinks (used as transitive deps via the workspace `scratch-git`).
+`npm install` keeps these as symlinks, so parser edits take effect immediately. This is
+a development-time arrangement; replace the `file:` specs with pinned GitHub commit
+SHAs before publishing. `extensions/turbowarp/` is a git submodule and must be checked
+out for built-in extension labels.
+
+Run the tests from each package:
+
+```sh
+cd scratch-git && node --test "test/*.test.js"
+cd ../extension-git && node --test "test/*.test.js"
+```
+
+The `scratch-git` suite includes byte-level round trips over the real `.sb3` fixtures in
+`../public/` (skipping the 174 MB `LOS.sb3`).
 
 ## License
 

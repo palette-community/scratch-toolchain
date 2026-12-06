@@ -53,19 +53,17 @@ export const DEPS_FILE = '.scratchdeps';
  * @param {string} [options.source] - Origin of the sb3 (for meta.json).
  * @param {string} [options.depsText] - Pre-rendered `.scratchdeps` content.
  * @param {string} [options.language='en'] - Block language for .sb files.
- * @param {object} [options.sbSnippets] - Pre-rendered per-target scratchblocks
- *   snippets from `sbTextForProject(json, { language })`; an ARRAY index-aligned
- *   to `json.targets` (never keyed by name — identically-named sprites would
- *   collide and drop a sprite's blocks).
- * @param {object} [options.positions] - Per-target top-level block (x,y) for
- *   lossless repack; an ARRAY (index-aligned to `json.targets`) of
- *   `[[x, y], ...]` in text order (scripts first, then orphans).
+ * @param {object} [options.sbTexts] - Per-target palette-sb texts (ARRAY,
+ *   index-aligned to `json.targets`). These payloads are the ONLY source of
+ *   blocks on export; `project.json` stores the non-block skeleton.
+ * @param {object} [options.sbSnippets] - Legacy per-target scratchblocks
+ *   snippets, used only when `sbTexts` is absent.
  * @returns {TreeFile[]}
  */
 export function buildTree(
   json,
   assets,
-  { name = 'untitled', source = '', depsText = '', language = 'en', sbSnippets, positions } = {},
+  { name = 'untitled', source = '', depsText = '', language = 'en', sbTexts, sbSnippets } = {},
 ) {
   const files = [];
   const assetMap = {};
@@ -88,9 +86,15 @@ export function buildTree(
         2,
       ) + '\n',
   });
+  // Blocks live exclusively in the `.sb` payloads. Keeping them out of
+  // project.json avoids duplicate sources of truth and block-level JSON merge
+  // conflicts; export restores them verbatim from the payloads.
   files.push({
     rel: fileInPalette(PROJECT_FILE),
-    content: prettyJson(json),
+    content: prettyJson({
+      ...json,
+      targets: (json.targets || []).map((target) => ({ ...target, blocks: {} })),
+    }),
   });
 
   // Assign folder names for every target (stage first, then layer order).
@@ -99,12 +103,15 @@ export function buildTree(
   const usedNames = new Set(); // `${targetDir}/${kind}/${name}` — per folder.
   ((json && json.targets) || []).forEach((target, targetIndex) => {
     const dir = dirs.get(target);
-    // Index-aligned lookup: sbSnippets is an array in json.targets order, never
-    // keyed by name (identically-named sprites would otherwise clobber each
-    // other and lose one sprite's blocks on disk).
+    // Index-aligned lookup: never keyed by name (identically-named sprites
+    // would otherwise clobber each other and lose one sprite's blocks).
+    const sbText =
+      typeof sbTexts?.[targetIndex] === 'string'
+        ? sbTexts[targetIndex]
+        : snippetsToText(sbSnippets?.[targetIndex]);
     files.push({
       rel: [ROLES_DIR, dir, `${dir}.sb`].join('/'),
-      content: snippetsToText(sbSnippets?.[targetIndex]),
+      content: sbText,
     });
 
     for (const asset of target.costumes || []) {
@@ -145,12 +152,6 @@ export function buildTree(
     rel: fileInPalette(ASSET_MAP_FILE),
     content: prettyJson(assetMap),
   });
-  if (positions) {
-    files.push({
-      rel: fileInPalette(POSITIONS_FILE),
-      content: prettyJson(positions),
-    });
-  }
   if (depsText) files.push({ rel: DEPS_FILE, content: depsText });
 
   return files;

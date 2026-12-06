@@ -73,9 +73,40 @@ regenerated automatically whenever you `git checkout` / `git merge`.
 ```
 
 Directory names are English (`roles/`, `stage/`, `costumes/`, `sounds/`); `<SpriteName>` is the
-target name from `project.json`, kept verbatim. Each `.sb` file contains **only that target's
-blocks** (scratchblocks), with no headings or section labels, ordered by editor `(y, x)` for
-stable diffs.
+target name from `project.json`, kept verbatim. Each `.sb` file is a **palette-sb v1** document:
+a readable scratchblocks projection plus one `// @block` payload comment per entry of that
+target's `blocks` map. The payloads are verbatim sb3 JSON and are the only source of blocks on
+export. `.palette/project.json` stores the project with every target's `blocks` emptied.
+
+## palette-sb v1
+
+A `.sb` file has two layers:
+
+```
+// palette-sb/1
+when @greenFlag clicked
+// @block "hat" {"opcode":"event_whenflagclicked","next":"mv",...}
+move (10) steps
+// @block "mv" {"opcode":"motion_movesteps","inputs":{"STEPS":[1,[4,"10"]]},...}
+```
+
+- Lines starting with `// @block ` carry the JSON-encoded map key followed by the
+  **verbatim** sb3 block object. They are the authority for export.
+- Everything else is ordinary scratchblocks text — what git diffs, three-way merges and
+  humans edit. Lines starting with `//` (other than payloads) are comments.
+- Blocks whose opcode cannot be rendered (unregistered extensions) still have their payload;
+  they simply get no readable line. Shadow blocks, dead blocks and shared blocks likewise live
+  in payloads only.
+
+**Manual editing:** change the scratchblocks lines with any text editor and commit. On export,
+`syncEditedBlocks` compares the readable text with a fresh render of the payloads. If they are
+identical, payloads are used untouched (zero diff); if they differ, the edited stacks are parsed
+with `parse-sb3-blocks` and folded back while preserving original block ids, coordinates,
+shadows, mutations, comments and all blocks outside the edited stacks.
+
+**Merging:** conflicts are resolved in the readable scratchblocks layer with normal git
+three-way merge; payload comments merge alongside them. After resolution, export re-validates
+the text against the payloads before rebuilding the `.sb3`.
 
 ## Commands
 
@@ -84,9 +115,10 @@ stable diffs.
 | `git palette install` | Set `core.hooksPath` → tool hooks; ensure `.gitignore` (`*.sb3`, `node_modules/`) |
 | `git palette init [name]` | Scaffold `.palette/`, `README.md`, `.scratchdeps`, and `.gitignore` |
 | `git palette import <file.sb3>` | Manually unpack a `.sb3` into the tree (no commit) |
-| `git palette export [-o out.sb3]` | Pack the tree back into a `.sb3` (project.json authoritative + assets + extension injection) |
+| `git palette export [-o out.sb3]` | Pack the tree back into a `.sb3` (verbatim blocks from `.sb` payloads + non-block skeleton + assets) |
 | `git palette commit [sb3...] -m <msg>` | Force-stage the gitignored `.sb3`(s) and commit (pre-commit auto-unpacks) |
 | `git palette status` | Compare the working-tree `.sb3` against the committed tree; list differing files |
+| `git palette verify <file.sb3>` | Verify byte-identical round trip through palette-sb text |
 | `git palette diff [a.sb3 b.sb3]` | No args: `git diff` of the tree; with two `.sb3`: compare their scratchblocks text |
 | `git palette conflicts` | List unresolved merge conflicts in the palette tree (tagged text / binary) |
 | `git palette resolve <file> [--ours\|--theirs]` | Resolve a binary asset conflict: check out a side and `git add` |
@@ -135,22 +167,20 @@ The tree is a mix of human-readable text and binary assets, handled separately:
 
 ## Round-trip Fidelity
 
-What you store in git (the `.sb` scratchblocks text + `project.json`) is **functionally
-equivalent** to the original `.sb3`, and re-packing produces a `.sb3` that Scratch / TurboWarp
-opens without errors. The exact guarantee depends on what your project contains:
+Re-packing a tree produces a **byte-identical `project.json`** for every project — not merely a
+functionally equivalent one. The `.sb` payloads carry each block object verbatim, so no id
+remapping, coordinate sidecar or extension registration is involved in export.
 
 | Project shape | Round-trip result |
 | --- | --- |
-| Vanilla blocks (no custom blocks, no extensions) | **byte-identical** blocks JSON |
-| Projects with custom blocks (define + call), variables, lists, broadcasts | blocks JSON **byte-identical**, including original block ids |
-| Projects that load extensions whose source is reachable (`.palette/cache/*.js` or a `data:` URL in the project) | extension blocks registered, blocks JSON byte-identical |
-| Projects with TurboWarp / PenguinMod bundled extensions | registered, blocks JSON byte-identical |
-| Projects with custom extensions whose source is **not** in the project / cache | those extension blocks render as `[unknown opcode: …]` placeholders (lossy for those blocks; safety guard prevents the rest of the project from cascading into corruption) |
-| Projects that use advanced Turbowarp features (nested `procedures_call` in expressions, complex custom-block proccodes) | **functionally** equivalent; block **ids** and a few cosmetic form details (input-key strings, genId order) may differ from the source, but the block graph is structurally complete and the `.sb3` opens and runs identically |
+| Any Scratch / TurboWarp project (vanilla, custom blocks, variables, lists, broadcasts) | **byte-identical** `project.json` |
+| Shadow blocks, `[shadowId, blockId]` inputs, unreachable/dead blocks, blocks shared by parents | preserved verbatim in payloads |
+| Extensions whose source is unreachable | blocks preserved verbatim; readable lines become `// unrenderable:` comments |
+| Comments, mutations, field ids, coordinates, non-object block entries | preserved verbatim |
+| Manual edits to the scratchblocks layer | edited stacks rebuilt; ids, coordinates and all other blocks preserved |
 
-If the round-trip detects that too many blocks were lost (e.g. an extension whose source you
-didn't bundle), the repack **falls back** to a structure-only rebuild with fresh block ids and
-prints a warning — it never produces a broken `.sb3`.
+Run `git palette verify <file.sb3>` to check this on any project. If you edit the readable
+layer, only the edited stacks change; everything else stays byte-identical.
 
 ## How It Works (hooks)
 
