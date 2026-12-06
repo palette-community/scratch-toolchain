@@ -96,19 +96,8 @@ scratch-toolchain/
 
 每个包都有自己的 `npm test` 和 `README`。典型设置：
 
-本 checkout 使用 **workspace 本地 `file:` 依赖**：两个包都把 `parse-sb3-blocks` 和
-`scratch-sandbox` 声明为 `file:../../<repo>`。因此这些仓库必须并排放在同一 workspace 目录：
-
-```
-palette-community/
-├── parse-sb3-blocks/
-├── scratch-sandbox/
-└── scratch-toolchain/
-```
-
-`npm install` 会保留这些软链，解析器的改动立即生效。这是开发期安排；发布前需把 `file:`
-规格替换为固定的 GitHub commit SHA。`extensions/turbowarp/` 是 git 子模块，需要 checkout
-才能得到内置扩展标签。
+两个包都依赖 `parse-sb3-blocks` 和 `scratch-sandbox`。构建发行版本时应把依赖固定到已发布的提交。
+`extensions/turbowarp/` 是 git 子模块，需要 checkout 才能得到内置扩展标签。
 
 在各包内运行测试：
 
@@ -117,8 +106,7 @@ cd scratch-git && node --test "test/*.test.js"
 cd ../extension-git && node --test "test/*.test.js"
 ```
 
-`scratch-git` 测试包含对 `../public/` 下真实 `.sb3` 夹具的字节级往返测试（跳过 174 MB 的
-`LOS.sb3`）。
+`scratch-git` 测试包含真实项目的字节级往返测试。
 
 ## 许可证
 

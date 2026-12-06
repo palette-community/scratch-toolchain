@@ -107,21 +107,9 @@ scratch-toolchain/
 
 ## Development
 
-This checkout uses **workspace-local `file:` dependencies**: both packages declare
-`parse-sb3-blocks` and `scratch-sandbox` as `file:../../<repo>`. The repositories must
-therefore sit side by side in one workspace directory:
-
-```
-palette-community/
-├── parse-sb3-blocks/
-├── scratch-sandbox/
-└── scratch-toolchain/
-```
-
-`npm install` keeps these as symlinks, so parser edits take effect immediately. This is
-a development-time arrangement; replace the `file:` specs with pinned GitHub commit
-SHAs before publishing. `extensions/turbowarp/` is a git submodule and must be checked
-out for built-in extension labels.
+Both packages depend on `parse-sb3-blocks` and `scratch-sandbox`. Keep those dependencies
+pinned to released commits when building a distribution. `extensions/turbowarp/` is a git
+submodule and must be checked out for built-in extension labels.
 
 Run the tests from each package:
 
@@ -130,8 +118,7 @@ cd scratch-git && node --test "test/*.test.js"
 cd ../extension-git && node --test "test/*.test.js"
 ```
 
-The `scratch-git` suite includes byte-level round trips over the real `.sb3` fixtures in
-`../public/` (skipping the 174 MB `LOS.sb3`).
+The `scratch-git` suite includes byte-level round trips over real-project fixtures.
 
 ## License
 
