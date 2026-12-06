@@ -17,6 +17,7 @@ import { readSb3, writeSb3 } from './sb3.js';
 import { buildTree, readTree } from './tree.js';
 import { writeTree, CACHE_DIR, runExport, runEditorSync } from './hook.js';
 import { buildSbTexts, projectSkeleton, restoreProject } from './convert.js';
+import { mergeSbFiles } from './merge.js';
 import { assignTargetDirs } from './tree.js';
 import {
   extractDeps,
@@ -270,6 +271,18 @@ program
       return;
     }
     process.stdout.write(serializeSnapshot(result));
+  });
+
+program
+  .command('merge-sb <base> <ours> <theirs>')
+  .description('Three-way merge palette-sb files by authoritative block payload')
+  .action(async (basePath, oursPath, theirsPath) => {
+    const [base, ours, theirs] = await Promise.all(
+      [basePath, oursPath, theirsPath].map((p) => fs.readFile(p, 'utf8')),
+    );
+    const result = mergeSbFiles(base, ours, theirs);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (result.conflicts.length) process.exitCode = 2;
   });
 
 /* ------------------------------------------------------------------ git flow */
