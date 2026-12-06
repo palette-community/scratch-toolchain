@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { writeSb3Data, loadSb3 } from '../src/sb3.js';
 import { readTree } from '../src/tree.js';
+import { repackProject } from '../src/repack.js';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('@turbowarp/jszip');
@@ -166,7 +167,8 @@ test('e2e: committing an sb3 stores the palette tree, not the zip', async () => 
   assert.ok(!sbText.includes('#'), '.sb must be blocks only');
 
   // The tree exports back to an equivalent sb3 (json + asset bytes).
-  const { json, assets: treeAssets } = await readTree(repo);
+  // Blocks live in the .sb payloads, so repackProject rebuilds the full json.
+  const { json, assets: treeAssets } = await repackProject(repo);
   const back = await writeSb3Data(json, treeAssets);
   const { json: reJson, assets: reAssets } = await loadSb3(back);
   assert.deepEqual(reJson, projectJson());
